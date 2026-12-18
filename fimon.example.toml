@@ -1,0 +1,12 @@
+# Copy to fimon.toml and adjust.
+[fimon]
+database = "fimon.db"
+
+# Directories (or single files) to monitor.
+paths = ["C:/Windows/System32/drivers/etc", "C:/Users/Public/Documents"]
+
+# Glob patterns that are never monitored (matched against the full path with forward slashes).
+exclude = ["*/.git/*", "*.log", "*.tmp"]
+
+# Changes to these paths are reported as HIGH instead of MEDIUM.
+critical = ["*/hosts", "*.exe", "*.dll", "*.ps1", "*authorized_keys"]
