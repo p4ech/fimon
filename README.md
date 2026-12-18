@@ -13,21 +13,52 @@ A monitor that trusts its own database can be fooled: an attacker who modifies a
 - Severity: changes in `critical` paths are HIGH, other changes MEDIUM, permission-only changes LOW
 - Modification time alone is not a change; content is what counts
 - Symbolic links are not followed (a link could point outside the monitored tree)
-- Exit codes for scripts and CI: 0 no changes, 1 changes found, 2 error (including a bad signature)
 - Text or JSON report, `watch` mode that prints each change once
 - Works on Windows and Linux (tests run on both in CI)
 
+## How it works
+1. `fimon init` scans the configured paths, hashes every file, stores the result in SQLite and signs it with HMAC (if `FIMON_KEY` is set).
+2. `fimon check` verifies the signature, scans the same paths again, compares both states and prints the differences.
+3. The exit code tells scripts and CI what happened.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | no changes |
+| 1 | changes found |
+| 2 | error, including a signature that does not match |
+
 ## Install
+Requires Python 3.11 or newer (it uses `tomllib`).
 ```bash
 git clone https://github.com/p4ech/fimon.git
 cd fimon
 pip install -e .
 ```
+If the `fimon` command is not found (on Windows the Python `Scripts` folder is often not on `PATH`), use `python -m fimon` instead.
+
+## Configuration
+Copy `fimon.example.toml` to `fimon.toml` and adjust it:
+
+```toml
+[fimon]
+database = "fimon.db"
+paths = ["D:/fimon-test"]
+exclude = ["*.log"]
+critical = ["*/app.conf", "*.exe"]
+```
+
+| Option | Meaning |
+|---|---|
+| `database` | path of the SQLite baseline |
+| `paths` | directories or files to monitor (used by `init`) |
+| `exclude` | glob patterns that are never monitored |
+| `critical` | glob patterns whose changes are reported as HIGH |
+
+Patterns are matched against the full path with forward slashes. The signing key is read only from the `FIMON_KEY` environment variable; never put it in the config file or in the repository.
 
 ## Usage
-Copy `fimon.example.toml` to `fimon.toml`, set the paths, then:
 ```bash
-export FIMON_KEY="a long random secret"   # PowerShell: $env:FIMON_KEY = "..."
+export FIMON_KEY="<a long random secret>"   # PowerShell: $env:FIMON_KEY = "<a long random secret>"
 fimon init                  # create and sign the baseline
 fimon check                 # compare with the baseline
 fimon check --json          # machine-readable report
@@ -36,7 +67,48 @@ fimon watch --interval 60   # check every 60 s, print each new change once
 ```
 
 ## Example output
-(wklej tu prawdziwy wynik z terminala)
+Tested on Windows 11 with Python 3.15, monitoring a folder with two files.
+
+**1. Baseline, then a check with no changes (exit code 0)**
+```
+PS> fimon init
+Baseline saved to fimon.db: 2 files, 0 read errors, 0 links/special files skipped, signed: yes
+PS> fimon check
+=== fimon check ===
+Baseline: fimon.db (created 2026-12-18T22:23:52Z, signed: yes)
+Scanned: 2 files, read errors: 0
+
+Changes (0):
+  none
+```
+
+**2. After modifying, adding and deleting files (exit code 1)**
+`app.conf` matches a `critical` pattern, so its change is reported as HIGH and listed first.
+```
+PS> fimon check
+=== fimon check ===
+Baseline: fimon.db (created 2026-12-18T22:23:52Z, signed: yes)
+Scanned: 2 files, read errors: 0
+
+Changes (3):
+  HIGH   MODIFIED  D:/fimon-test/app.conf  (sha256 d71709fa -> 5fc4e5b3, size 10 -> 10)
+  MEDIUM DELETED   D:/fimon-test/a.txt  (size was 7)
+  MEDIUM ADDED     D:/fimon-test/new.txt  (size 3)
+```
+
+**3. Tampering with the database (exit code 2)**
+To hide the modified `app.conf`, the hash of that file is overwritten directly in the SQLite database:
+```python
+import sqlite3
+con = sqlite3.connect("fimon.db")
+con.execute("UPDATE files SET sha256 = ? WHERE path LIKE '%app.conf'", ("f" * 64,))
+con.commit()
+```
+The next check refuses to trust the baseline:
+```
+PS> fimon check
+fimon: error: baseline signature does not match: the database was modified or the key is wrong
+```
 
 ## Design decisions
 - **The scope is part of the signed baseline.** `check` scans the paths and exclude patterns stored in the baseline, not the ones from the config file, so editing the config cannot hide a directory.
@@ -44,11 +116,26 @@ fimon watch --interval 60   # check every 60 s, print each new change once
 - **The database is opened read-only** during a check.
 - **Always hashing** (no shortcut by size and modification time), because timestamps can be forged.
 
+## Project structure
+```
+fimon/
+  hashing.py    SHA-256 of a file, read in chunks
+  scanner.py    directory walk, exclude patterns, no symbolic links
+  store.py      baseline in SQLite
+  compare.py    added, modified, deleted files and mode changes
+  signing.py    HMAC signature of the baseline
+  config.py     TOML configuration
+  report.py     text and JSON reports
+  cli.py        init, check, watch
+tests/          one test file per module, run on Linux and Windows in CI
+```
+
 ## Tests
 ```bash
 pip install pytest
 python -m pytest
 ```
+One test (symbolic links) is skipped on Windows because creating links there needs elevated privileges; it runs on Linux in CI.
 
 ## Limitations
 - Polling, not real-time: a change is seen at the next check
